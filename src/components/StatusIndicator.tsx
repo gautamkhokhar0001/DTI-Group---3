@@ -39,7 +39,7 @@ export default function StatusIndicator({ status, label }: StatusIndicatorProps)
   return (
     <div className="flex items-center gap-2">
       <div className={`w-2 h-2 rounded-full ${config.color} ${config.animation}`} />
-      <span className="text-sm font-medium text-gray-700">
+      <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
         {label || config.text}
       </span>
     </div>

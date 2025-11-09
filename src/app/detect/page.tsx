@@ -12,6 +12,7 @@ import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
 import { Camera, Upload, Play, Square, Settings } from "lucide-react"
 import { useRouter } from "next/navigation"
+import { predictVideo, checkHealth, type PredictionResponse } from "@/lib/api"
 
 export default function DetectPage() {
   const router = useRouter()
@@ -27,6 +28,9 @@ export default function DetectPage() {
   const [cameraError, setCameraError] = useState("")
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [filePreviewUrl, setFilePreviewUrl] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [uploadProgress, setUploadProgress] = useState(0)
+  const [apiHealth, setApiHealth] = useState<"healthy" | "unhealthy" | "checking" | null>(null)
 
   const startCamera = async () => {
     try {
@@ -74,6 +78,21 @@ export default function DetectPage() {
     fileInputRef.current?.click()
   }
 
+  // Check API health on mount
+  useEffect(() => {
+    const checkApiHealth = async () => {
+      setApiHealth("checking")
+      try {
+        const health = await checkHealth()
+        setApiHealth(health.status === "healthy" ? "healthy" : "unhealthy")
+      } catch (error) {
+        setApiHealth("unhealthy")
+        console.error("API health check failed:", error)
+      }
+    }
+    checkApiHealth()
+  }, [])
+
   useEffect(() => {
     return () => {
       stopCamera()
@@ -90,41 +109,80 @@ export default function DetectPage() {
     }
   }, [activeTab])
 
-  const handleStartDetection = () => {
-    // Check if source is available based on active tab
-    if (activeTab === "camera" && !isCameraActive) {
-      setCameraError("Please activate camera first")
-      return
-    }
-    
+  const handleStartDetection = async () => {
+    // Only file upload is supported by the API
     if (activeTab === "file" && !selectedFile) {
       setCameraError("Please select a video file first")
       return
     }
-    
+
+    if (activeTab === "camera") {
+      setCameraError("Camera recording is not yet supported. Please use file upload.")
+      return
+    }
+
+    if (!selectedFile) {
+      setError("No file selected")
+      return
+    }
+
     setIsDetecting(true)
     setProgress(0)
-    
-    const interval = setInterval(() => {
-      setProgress((prev) => {
-        if (prev >= 100) {
-          clearInterval(interval)
-          setTimeout(() => {
-            router.push("/results")
-          }, 500)
-          return 100
-        }
-        return prev + 10
-      })
-    }, 300)
+    setUploadProgress(0)
+    setError(null)
+    setCameraError("")
+
+    try {
+      // Simulate upload progress (since fetch doesn't provide upload progress easily)
+      const progressInterval = setInterval(() => {
+        setUploadProgress((prev) => {
+          if (prev >= 90) {
+            clearInterval(progressInterval)
+            return 90
+          }
+          return prev + 5
+        })
+      }, 200)
+
+      // Upload video and get prediction
+      const response: PredictionResponse = await predictVideo(selectedFile)
+      
+      clearInterval(progressInterval)
+      setUploadProgress(100)
+      setProgress(100)
+
+      // Store results in sessionStorage
+      sessionStorage.setItem('detectionResults', JSON.stringify({
+        ...response,
+        filename: selectedFile.name,
+        timestamp: new Date().toISOString(),
+      }))
+      sessionStorage.setItem('videoPreviewUrl', filePreviewUrl || '')
+
+      // Navigate to results page
+      setTimeout(() => {
+        router.push("/results")
+      }, 500)
+    } catch (err) {
+      setIsDetecting(false)
+      setProgress(0)
+      setUploadProgress(0)
+      const errorMessage = err instanceof Error ? err.message : "Failed to process video"
+      setError(errorMessage)
+      setCameraError(errorMessage)
+      console.error("Detection error:", err)
+    }
   }
 
   const handleStopDetection = () => {
     setIsDetecting(false)
     setProgress(0)
+    setUploadProgress(0)
+    setError(null)
   }
 
-  const canStartDetection = (activeTab === "camera" && isCameraActive) || (activeTab === "file" && selectedFile)
+  // Only file upload is supported, and API must be healthy
+  const canStartDetection = activeTab === "file" && selectedFile && !isDetecting && apiHealth === "healthy"
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-white to-gray-50 dark:from-gray-950 dark:to-gray-900">
@@ -134,8 +192,21 @@ export default function DetectPage() {
         <div className="max-w-7xl mx-auto">
           {/* Header */}
           <div className="mb-6">
-            <h1 className="text-3xl font-bold text-gray-900 dark:text-white mb-1 tracking-tight">Violence Detection</h1>
+            <div className="flex items-center justify-between mb-2">
+              <h1 className="text-3xl font-bold text-gray-900 dark:text-white tracking-tight">Violence Detection</h1>
+              {apiHealth && (
+                <StatusIndicator 
+                  status={apiHealth === "healthy" ? "idle" : apiHealth === "checking" ? "detecting" : "error"}
+                  label={apiHealth === "healthy" ? "API Ready" : apiHealth === "checking" ? "Checking..." : "API Unavailable"}
+                />
+              )}
+            </div>
             <p className="text-sm text-gray-600 dark:text-gray-400">Configure and start real-time video analysis</p>
+            {apiHealth === "unhealthy" && (
+              <p className="text-xs text-red-500 mt-2">
+                Warning: Backend API is unavailable. Please ensure the server is running on localhost:8000
+              </p>
+            )}
           </div>
 
           <div className="grid lg:grid-cols-3 gap-6">
@@ -166,6 +237,7 @@ export default function DetectPage() {
                         <select
                           id="camera-select"
                           className="w-full px-3 py-2 text-sm bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500 text-gray-900 dark:text-white"
+                          disabled
                         >
                           <option>Default Camera</option>
                           <option>USB Camera 1</option>
@@ -176,10 +248,14 @@ export default function DetectPage() {
                         onClick={isCameraActive ? stopCamera : startCamera}
                         variant={isCameraActive ? "destructive" : "default"}
                         className="w-full text-sm"
+                        disabled
                       >
                         <Camera className="w-4 h-4 mr-2" />
                         {isCameraActive ? "Stop Camera" : "Open Camera"}
                       </Button>
+                      <p className="text-xs text-gray-500 dark:text-gray-400">
+                        Camera recording is not yet supported. Please use file upload for video analysis.
+                      </p>
                       {cameraError && activeTab === "camera" && (
                         <p className="text-xs text-red-500">{cameraError}</p>
                       )}
@@ -210,8 +286,8 @@ export default function DetectPage() {
                           </p>
                         )}
                       </div>
-                      {cameraError && activeTab === "file" && (
-                        <p className="text-xs text-red-500">{cameraError}</p>
+                      {(cameraError || error) && activeTab === "file" && (
+                        <p className="text-xs text-red-500">{cameraError || error}</p>
                       )}
                     </TabsContent>
                   </Tabs>
@@ -306,8 +382,11 @@ export default function DetectPage() {
 
                   {/* Progress */}
                   {isDetecting && (
-                    <div className="mt-4">
-                      <LoadingProgress progress={progress} label="Processing" />
+                    <div className="mt-4 space-y-2">
+                      <LoadingProgress progress={uploadProgress} label="Uploading" />
+                      {uploadProgress >= 90 && (
+                        <LoadingProgress progress={progress} label="Analyzing" />
+                      )}
                     </div>
                   )}
                 </CardContent>
